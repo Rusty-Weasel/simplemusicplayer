@@ -8,6 +8,7 @@ use eframe::egui::{
     self, Align, Color32, CornerRadius, FontId, Frame, Key, Margin, Rect, RichText, Sense, Stroke,
     Vec2,
 };
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
@@ -34,6 +35,11 @@ pub struct MusicApp {
     seek_drag: Option<f32>,
     folder_dialog: Option<Receiver<Option<PathBuf>>>,
     window_title: String,
+    /// Track lengths read so far (`None`: unreadable), kept across folders.
+    durations: HashMap<PathBuf, Option<Duration>>,
+    /// Lengths of the shown folder's tracks, read in the background.
+    duration_rx: Option<Receiver<(PathBuf, Option<Duration>)>>,
+    ctx: egui::Context,
 }
 
 impl MusicApp {
@@ -63,6 +69,9 @@ impl MusicApp {
             seek_drag: None,
             folder_dialog: None,
             window_title: String::new(),
+            durations: HashMap::new(),
+            duration_rx: None,
+            ctx: cc.egui_ctx.clone(),
         };
         app.navigate(start);
         app
@@ -80,6 +89,7 @@ impl MusicApp {
             }
         }
         self.current_dir = dir;
+        self.load_durations();
         let tracks = self.listing.tracks.iter().map(|t| t.path.clone()).collect();
         self.player.send(Command::Browse(tracks));
         if self.config.last_dir.as_ref() != Some(&self.current_dir) {
@@ -88,7 +98,56 @@ impl MusicApp {
         }
     }
 
+    /// Reads the lengths of the shown tracks not known yet on a worker thread.
+    /// Replacing the receiver ends the previous folder's worker at its next send.
+    fn load_durations(&mut self) {
+        let missing: Vec<PathBuf> = self
+            .listing
+            .tracks
+            .iter()
+            .filter(|t| !self.durations.contains_key(&t.path))
+            .map(|t| t.path.clone())
+            .collect();
+        if missing.is_empty() {
+            self.duration_rx = None;
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.duration_rx = Some(rx);
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            for path in missing {
+                let d = library::read_duration(&path);
+                if tx.send((path, d)).is_err() {
+                    return;
+                }
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    fn poll_durations(&mut self) {
+        if let Some(rx) = &self.duration_rx {
+            loop {
+                match rx.try_recv() {
+                    Ok((path, d)) => {
+                        self.durations.insert(path, d);
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        self.duration_rx = None;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
     fn refresh(&mut self) {
+        // Files may have changed: read their lengths again.
+        for t in &self.listing.tracks {
+            self.durations.remove(&t.path);
+        }
         self.navigate(self.current_dir.clone());
     }
 
@@ -374,14 +433,29 @@ impl MusicApp {
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 for d in &self.listing.dirs {
-                    if list_row(ui, Icon::Folder, FOLDER, &d.name, false, snap.status).clicked() {
+                    if list_row(ui, Icon::Folder, FOLDER, &d.name, None, false, snap.status).clicked() {
                         open_dir = Some(d.path.clone());
                     }
                 }
                 for (i, t) in self.listing.tracks.iter().enumerate() {
                     let active = playing_path == Some(t.path.as_path());
                     let name = library::display_stem(&t.path);
-                    if list_row(ui, Icon::Note, TEXT_DIM, &name, active, snap.status).clicked() {
+                    let len = self
+                        .durations
+                        .get(&t.path)
+                        .copied()
+                        .flatten()
+                        .map(|d| time_text(d.as_secs_f32()));
+                    let row = list_row(
+                        ui,
+                        Icon::Note,
+                        TEXT_DIM,
+                        &name,
+                        len.as_deref(),
+                        active,
+                        snap.status,
+                    );
+                    if row.clicked() {
                         play = Some(i);
                     }
                 }
@@ -577,6 +651,7 @@ impl eframe::App for MusicApp {
         let ctx = ui.ctx().clone();
         let snap = self.player.snapshot();
         self.poll_folder_dialog();
+        self.poll_durations();
         self.handle_keys(&ctx, &snap);
         self.sync_config(&snap, &ctx);
         self.update_title(&snap, &ctx);
@@ -723,6 +798,7 @@ fn list_row(
     icon: Icon,
     icon_color: Color32,
     name: &str,
+    trailing: Option<&str>,
     active: bool,
     status: Status,
 ) -> egui::Response {
@@ -761,9 +837,24 @@ fn list_row(
     };
     icons::paint(painter, icon_rect, icon, icon_color);
 
+    // Right-aligned extra text (track length).
+    let mut trailing_w = 0.0;
+    if let Some(trailing) = trailing {
+        let color = if active { TEXT } else { TEXT_DIM };
+        let galley = ui.fonts_mut(|f| {
+            f.layout_no_wrap(trailing.to_owned(), FontId::proportional(13.0), color)
+        });
+        trailing_w = galley.size().x + 16.0;
+        let pos = egui::pos2(
+            rect.right() - 12.0 - galley.size().x,
+            rect.center().y - galley.size().y / 2.0,
+        );
+        painter.galley(pos, galley, color);
+    }
+
     let text_color = if active { Color32::WHITE } else { TEXT };
     let font = FontId::proportional(14.5);
-    let max_w = rect.width() - 46.0;
+    let max_w = rect.width() - 46.0 - trailing_w;
     let galley = ui.fonts_mut(|f| {
         let mut job = egui::text::LayoutJob::simple_singleline(name.to_owned(), font, text_color);
         job.wrap = egui::text::TextWrapping::truncate_at_width(max_w);
