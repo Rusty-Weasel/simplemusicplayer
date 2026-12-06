@@ -2,6 +2,7 @@
 
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// File extensions we can decode (rodio/symphonia, plus libopus for Opus).
 const AUDIO_EXTENSIONS: &[&str] = &[
@@ -50,6 +51,22 @@ pub fn list_dir(dir: &Path) -> std::io::Result<Listing> {
     listing.dirs.sort_by(|a, b| natural_cmp(&a.name, &b.name));
     listing.tracks.sort_by(|a, b| natural_cmp(&a.name, &b.name));
     Ok(listing)
+}
+
+/// Reads a track's length from its headers (no decoding, tags skipped).
+pub fn read_duration(path: &Path) -> Option<Duration> {
+    use lofty::config::ParseOptions;
+    use lofty::prelude::*;
+    use lofty::probe::Probe;
+
+    let tagged = Probe::open(path)
+        .ok()?
+        .guess_file_type()
+        .ok()?
+        .options(ParseOptions::new().read_tags(false).read_cover_art(false))
+        .read()
+        .ok()?;
+    Some(tagged.properties().duration()).filter(|d| !d.is_zero())
 }
 
 /// File name without extension, used as fallback title.

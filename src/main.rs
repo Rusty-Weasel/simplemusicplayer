@@ -8,6 +8,7 @@ mod media_keys;
 mod opus;
 mod player;
 mod resume;
+mod single_instance;
 
 use eframe::egui;
 use std::path::PathBuf;
@@ -15,6 +16,13 @@ use std::path::PathBuf;
 const APP_ID: &str = "simplemusicplayer";
 
 fn main() -> eframe::Result {
+    let instance = match single_instance::acquire() {
+        single_instance::Acquire::First(instance) => instance,
+        single_instance::Acquire::AlreadyRunning => {
+            eprintln!("simplemusicplayer: läuft bereits");
+            return Ok(());
+        }
+    };
     let root_override = std::env::args_os().nth(1).map(PathBuf::from).and_then(|p| {
         if p.is_dir() {
             p.canonicalize().ok()
@@ -43,6 +51,9 @@ fn main() -> eframe::Result {
     eframe::run_native(
         APP_ID,
         options,
-        Box::new(move |cc| Ok(Box::new(app::MusicApp::new(cc, config, root_override)))),
+        Box::new(move |cc| {
+            instance.serve(cc.egui_ctx.clone());
+            Ok(Box::new(app::MusicApp::new(cc, config, root_override)))
+        }),
     )
 }

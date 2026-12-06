@@ -2,6 +2,8 @@
 
 Ein kleiner, ordnerbasierter Musikspieler für den Linux-Desktop (KDE Plasma), geschrieben in Rust mit egui.
 
+![Screenshot](simplemusicplayer.png)
+
 - Startordner wählen, Unterordner durchblättern, Titel anklicken: der Ordner wird zur Wiedergabeliste
 - Play/Pause, vorheriger/nächster Titel, Spulen, Lautstärke, Stummschalten
 - Nach dem Ende eines Titels geht es automatisch mit dem nächsten weiter
